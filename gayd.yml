@@ -1,0 +1,244 @@
+name: Build Jingle Player
+on: [push, workflow_dispatch]
+permissions:
+  contents: write
+jobs:
+  apk:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/setup-java@v5
+        with: { distribution: temurin, java-version: '17' }
+      - uses: gradle/actions/setup-gradle@v5
+        with: { gradle-version: '8.7' }
+      - name: Create the app
+        run: |
+          mkdir -p app/src/main/{assets,java/com/jingle/player,res/drawable}
+          cat > settings.gradle <<'EOF'
+          pluginManagement { repositories { google(); mavenCentral(); gradlePluginPortal() } }
+          dependencyResolutionManagement { repositories { google(); mavenCentral() } }
+          include ':app' 
+          EOF
+          cat > app/build.gradle <<'EOF'
+          plugins { id 'com.android.application' version '8.5.2' }
+          android {
+            namespace 'com.jingle.player'
+            compileSdk 34
+            defaultConfig {
+              applicationId 'com.jingle.player'
+              minSdk 26
+              targetSdk 34
+              versionCode Integer.parseInt(System.getenv('GITHUB_RUN_NUMBER') ?: '1')
+              versionName '1.0'
+            }
+            signingConfigs { debug {
+              storeFile file('../k.p12')
+              storePassword 'android'
+              keyAlias 'a'
+              keyPassword 'android'
+            } }
+          }
+          EOF
+          cat > app/src/main/AndroidManifest.xml <<'EOF'
+          <manifest xmlns:android="http://schemas.android.com/apk/res/android">
+            <uses-permission android:name="android.permission.INTERNET"/>
+            <application android:label="Jingle Player" android:icon="@drawable/icon" android:theme="@android:style/Theme.Material.NoActionBar">
+              <activity android:name=".MainActivity" android:exported="true" android:configChanges="orientation|screenSize|keyboardHidden">
+                <intent-filter><action android:name="android.intent.action.MAIN"/><category android:name="android.intent.category.LAUNCHER"/></intent-filter>
+              </activity>
+            </application>
+          </manifest>
+          EOF
+          cat > app/src/main/java/com/jingle/player/MainActivity.java <<'EOF'
+          package com.jingle.player;
+          import android.app.Activity;
+          import android.content.*;
+          import android.net.Uri;
+          import android.os.Bundle;
+          import android.webkit.*;
+          public class MainActivity extends Activity {
+            static final String HOST="appassets.androidplatform.net";
+            WebView w; ValueCallback<Uri[]> cb;
+            protected void onCreate(Bundle b){
+              super.onCreate(b); w=new WebView(this); setContentView(w);
+              WebSettings s=w.getSettings(); s.setJavaScriptEnabled(true); s.setDomStorageEnabled(true); s.setMediaPlaybackRequiresUserGesture(false);
+              w.setWebViewClient(new WebViewClient(){
+                public WebResourceResponse shouldInterceptRequest(WebView v,WebResourceRequest r){
+                  Uri u=r.getUrl(); if(!HOST.equals(u.getHost())) return null;
+                  try{String p=u.getPath().substring(1); return new WebResourceResponse(p.endsWith("ttf")?"font/ttf":"text/html","utf-8",getAssets().open(p));}catch(Exception e){return null;}
+                }
+                public boolean shouldOverrideUrlLoading(WebView v,WebResourceRequest r){
+                  if(HOST.equals(r.getUrl().getHost())) return false;
+                  try{startActivity(new Intent(Intent.ACTION_VIEW,r.getUrl()));}catch(Exception e){}
+                  return true;
+                }
+              });
+              w.setWebChromeClient(new WebChromeClient(){
+                public boolean onShowFileChooser(WebView v,ValueCallback<Uri[]> c,FileChooserParams p){
+                  if(cb!=null) cb.onReceiveValue(null); cb=c;
+                  startActivityForResult(new Intent(Intent.ACTION_OPEN_DOCUMENT).addCategory(Intent.CATEGORY_OPENABLE).setType("*/*").putExtra(Intent.EXTRA_ALLOW_MULTIPLE,true),1);
+                  return true;
+                }
+              });
+              w.loadUrl("https://"+HOST+"/index.html");
+            }
+            protected void onActivityResult(int q,int res,Intent d){
+              if(cb==null) return; Uri[] out=null;
+              if(res==RESULT_OK&&d!=null){ ClipData c=d.getClipData();
+                if(c!=null){out=new Uri[c.getItemCount()]; for(int i=0;i<out.length;i++) out[i]=c.getItemAt(i).getUri();}
+                else if(d.getData()!=null) out=new Uri[]{d.getData()}; }
+              cb.onReceiveValue(out); cb=null;
+            }
+            public void onBackPressed(){ w.evaluateJavascript("back()",r->{ if(!"true".equals(r)) finish(); }); }
+          }
+          EOF
+          cat > app/src/main/res/drawable/icon.xml <<'EOF'
+          <vector xmlns:android="http://schemas.android.com/apk/res/android" android:width="108dp" android:height="108dp" android:viewportWidth="19" android:viewportHeight="21"><path android:fillColor="#07131a" android:pathData="M0 0h19v21H0z"/><group android:translateX="3" android:translateY="3"><path android:fillColor="#1f8a4c" android:pathData="M5 3h3v1h1v1h1v1H9v1h1v1h1v1h-1v1h1v1h1v1h1v1H0v-1h1v-1h1v-1h1V9H2V8h1V7h1V6H3V5h1V4h1z"/><path android:fillColor="#7a4a24" android:pathData="M5 13h3v2H5z"/><path android:fillColor="#e8a800" android:pathData="M6 0h1v1h1v1H7v1H6V2H5V1h1zM4 7h1v1H4zM7 10h1v1H7z"/><path android:fillColor="#e23b45" android:pathData="M6 4h1v1H6zM8 8h1v1H8zM3 11h1v1H3z"/><path android:fillColor="#5ab4ff" android:pathData="M5 9h1v1H5zM10 12h1v1h-1z"/></group></vector>
+          EOF
+          cat > app/src/main/assets/index.html <<'EOF'
+          <!doctype html><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>Jingle Player</title>
+          <link href="https://fonts.googleapis.com/css2?family=Pixelify+Sans&display=swap" rel="stylesheet">
+          <style>
+          @font-face{font-family:PF;src:url(font.ttf)}
+          :root{--flake:#fff}*{box-sizing:border-box;-webkit-tap-highlight-color:transparent}
+          body{margin:0;background:#07131a;color:#fff;font:16px PF,'Pixelify Sans',monospace}
+          header{padding:20px 16px 8px;background:linear-gradient(#8f1d2c,#143d2b 60%,#07131a)}
+          .top{display:flex;gap:12px;align-items:center}h1{margin:0;color:#ffd257;font-size:30px}
+          header p{color:#cfe3da}.act{display:flex;gap:8px;align-items:center}
+          button,.chip{font:inherit;color:#fff;background:none;border:0;padding:10px;min-width:44px}
+          .chip{border:2px solid #ffffff66;border-radius:30px;font-size:14px}
+          .play{background:#2fbf6b;color:#05130c;border-radius:50%;width:60px;height:60px;font-size:22px;flex:none}
+          #big{margin-left:auto}.on{color:#2fbf6b}
+          #q{width:calc(100% - 32px);margin:10px 16px;padding:12px;border:0;border-radius:8px;background:#ffffff1a;color:#fff;font:inherit}
+          ul{list-style:none;margin:0;padding:0 8px 120px}li{display:flex;align-items:center;gap:12px;padding:8px}
+          .art{width:48px;height:48px;border-radius:6px;display:grid;place-items:center;flex:none}
+          .t{flex:1;min-width:0}.t div{white-space:nowrap;overflow:hidden;text-overflow:ellipsis}.t small{color:#9db8b4}
+          li.cur .t div{color:#2fbf6b}
+          #mini{position:fixed;left:8px;right:8px;bottom:8px;display:flex;gap:10px;align-items:center;background:#1a3a33;border-radius:10px;padding:8px}
+          #line{position:absolute;left:8px;bottom:0;height:3px;background:#ffd257;width:0}
+          #full{position:fixed;inset:0;z-index:3;padding:16px 24px;display:flex;flex-direction:column;justify-content:space-between;text-align:center;transform:translateY(100%);visibility:hidden;transition:.3s}
+          #full.open{transform:none;visibility:visible}
+          #cover{width:min(80vw,45vh);aspect-ratio:1;margin:auto;border-radius:16px;font-size:96px;box-shadow:0 20px 60px #000a}
+          #seek{width:100%;accent-color:#ffd257}.row{display:flex;justify-content:space-between;align-items:center}
+          #sp{display:block;margin:12px;color:#2fbf6b}
+          canvas{position:fixed;inset:0;width:100%;height:100%;pointer-events:none;z-index:5}
+          </style>
+          <canvas id="snow"></canvas>
+          <header><div class="top"><svg width="56" height="65" viewBox="0 0 13 15" shape-rendering="crispEdges" role="img" aria-label="Christmas tree" style="flex:none"><path fill="#1f8a4c" d="M5 3h3v1h1v1h1v1H9v1h1v1h1v1h-1v1h1v1h1v1h1v1H0v-1h1v-1h1v-1h1V9H2V8h1V7h1V6H3V5h1V4h1z"/><path fill="#7a4a24" d="M5 13h3v2H5z"/><path fill="#e8a800" d="M6 0h1v1h1v1H7v1H6V2H5V1h1zM4 7h1v1H4zM7 10h1v1H7z"/><path fill="#e23b45" d="M6 4h1v1H6zM8 8h1v1H8zM3 11h1v1H3z"/><path fill="#5ab4ff" d="M5 9h1v1H5zM10 12h1v1h-1z"/></svg><h1>Jingle Player</h1></div><p id="info"></p>
+          <div class="act"><label class="chip">+ Music<input id="files" type="file" accept="audio/*" multiple hidden></label><label class="chip">Import CSV<input id="csv" type="file" hidden></label><button id="liked">♥</button><button id="big" class="play">▶</button></div></header>
+          <input id="q" type="search" placeholder="Find in playlist"><ul id="list"></ul>
+          <div id="mini"><div class="art" id="mart">♪</div><div class="t" id="open"><div id="mt">Pick a song</div><small id="ma"></small></div><button id="mplay">▶</button><i id="line"></i></div>
+          <section id="full"><div class="row"><button id="close">▼</button><span>Now playing</span><button id="like">♥</button></div>
+          <div class="art" id="cover">♪</div>
+          <div><h2 id="ft"></h2><p id="fa"></p><input id="seek" type="range" max="1000" value="0"><div class="row"><small id="now">0:00</small><small id="dur">0:00</small></div>
+          <div class="row"><button id="shuf">⇄</button><button id="prev">|◀</button><button id="play" class="play">▶</button><button id="next">▶|</button><button id="rep">↻</button></div>
+          <a id="sp">Open in Spotify</a></div></section>
+          <script>
+          const $=id=>document.getElementById(id),au=new Audio();
+          const get=(k,d)=>{try{return JSON.parse(localStorage.getItem(k))||d}catch(e){return d}},put=(k,v)=>{try{localStorage.setItem(k,JSON.stringify(v))}catch(e){}};
+          let tracks=get('list',`0IqTKKtqfsBWSSwfJ4FM5z|Wish I had blue eyes|N4meless
+          1lQQyo7aceIvIOoOqIxHpc|trick or treat|overtonight
+          3x0uicEOsDytJrA45QDU2y|moron|redize
+          5AIFY9m3YNO0hnkXJjTRIt|i wanna|Razors, imar
+          0zTaY2OoCF8CbVNDMvZAPX|Die Without Permission|plaxz
+          7JP73bnZWXgSndugTFY9qt|into the night|talking after hours, i wanna be a jack-o-lantern
+          7KXCtv1AIFo7NkAHLYbP87|iraq|overtonight throwaways
+          1nYhx6aLPdzB2GcrxFQCHv|BlowMyMind|oftentimes
+          1BaG0NnHAXNv7qRtHh3LEm|ttm|roombound, guitarbf
+          38elPhO3qNKIvID5c9XkL7|Rot|fl1pped
+          3rKWPJNHmRS02SPASmbwxu|iwonnit|N4meless
+          26EJiBpw7c8Sy2W0WJ3wUl|bloody valentine|Prodii
+          2jh1DMbPt4naF9ZbaV4ypQ|help me|Im gonna die alone, duskydemise, casper's pishogue
+          5sOMbEARhFO5DFQFAKpNDa|give me a chance|Jaquarious indie, oftentimes
+          625l5ioIf76IENiKOpBTxL|i hate u so much|feelslikehome
+          2NJSaq1sQJt3ojMs0W18TQ|chadlite|Ifwmyglokk
+          6sNbTxsdC7ZWag9whC6M8a|i love u so much|shambles
+          2M7CYfwLqoRwhplN7cayKY|you're in my head|spawncamped
+          6h8Req6WsT8s4BqBbNc49W|shes so pretty|awake after dark
+          4h9LXqI24Pu3Cp9LGQNKCz|lol lmao|FITH, ll4zrz
+          567pCli375NYCttGJ6qrqU|ALONETINEZ|N4meless
+          67Q3EZJP6AyAQeDLpVLclp|think about it|Anxiety, Im gonna die alone, nicosbands
+          6f9jpjNSuOefNn87y3BjDg|guess i'll see you around|Wer$e
+          0fCVuDD9JTdfsG8k7oXZz0|Chase you|artistname, NotGmail, k0nakys
+          45XVgoZxG3frByz7wf6KYF|sadistic affinity|N4meless
+          7BTvNh7lqhM4Rmebwp90qS|but.before.I.drive (poison)|LAO T, wingsxrra
+          2jIS2x5DswnvyYFG0sCPDs|elephant cage|overtonight
+          7xaaYMqiiT09YVhDanwzzQ|she's an anti-magic user|redize
+          6T3miRy9IjWELvg5r3DSSj|until your mine|b0nez
+          7Go9Qp0pagiJ3h1z7UO0fw|leave me to rot|Sixroons
+          3dtNOhd6aLHLI65HiOOozH|waste|talking after hours
+          6CrNgBRzovMUFC5Y94qvB1|i can see your evil soul|overtonight throwaways, overtonight
+          1bWmbyhXvOqwFjgkDiEAm2|forever factory|oftentimes
+          2jXtnTpKknZ9u9WWDzkdk9|hungover|roombound
+          0m2IQ6l5CbGLjbkjsTf6Zq|second place|promisfun, oftentimes
+          4ulNFbd8VJPgXp6FnzLuiD|DUST|duskydemise, misanthropymary
+          6YED3i63oO1ZB7Oo7AMhod|my eyes closed for the last time|N4meless
+          1UjqjXQGUZiaA8zhNt0geG|99 forever|Im gonna die alone, nicosbands
+          7KVTDGYYuyG14GFhCeGwNv|all alone|Jaquarious indie
+          3HjcZ1fyCNe5QVXoompXIs|i hope no one hears this song|feelslikehome, 2010bruh
+          1nY2SsLgMTiCsm9KlW9oL0|i wish i was happier|Ifwmyglokk
+          6XFmydhbSTGPOLVbGKuDgK|i feel sick|shambles
+          1I56Cuy39kbbeoIEvI3bBa|if only you knew|spawncamped
+          0hzmRtqjH9EMwyJQhC9Ozg|seriously HOW did I sleep in til 12|guitarbf
+          7HxJzgeUSNkNrwKH6cn1xt|i must b retarded|wifiskeleton, witchbox
+          6qUwQ9rTy0QeS6OwHr7Y6k|making love with the thought of you|N4meless
+          6WJ3wQ0PDLpIKXFiOZdawe|Hatred|h4teboy
+          7zJ5DPYwp4e6hLsKc93xWb|i hate it here|N4meless`.split('\n').map(l=>{const[id,t,a]=l.split('|');return{id,t,a}})),likes=get('likes',{}),cur=-1,shuffle=false,rep=0,only=false,order=[],db;
+          const key=x=>x.id||x.t,norm=s=>s.toLowerCase().replace(/[^\p{L}\p{N}]/gu,'');
+          const art=i=>`linear-gradient(135deg,hsl(${i*47%360} 65% 45%),hsl(${(i*47+60)%360} 60% 16%))`;
+          const fmt=s=>Math.floor(s/60)+':'+String(Math.floor(s%60)).padStart(2,'0');
+          function reorder(){order=tracks.map((_,i)=>i);if(!shuffle)return;for(let i=order.length-1;i>0;i--){const j=Math.random()*(i+1)|0;[order[i],order[j]]=[order[j],order[i]]}if(cur>=0){order.splice(order.indexOf(cur),1);order.unshift(cur)}}
+          function render(){const q=$('q').value.toLowerCase();$('list').textContent='';$('info').textContent=tracks.length+' songs in your mix';
+           tracks.forEach((x,i)=>{if(only&&!likes[key(x)]||!(x.t+' '+x.a).toLowerCase().includes(q))return;
+            const li=document.createElement('li'),p=document.createElement('div'),t=document.createElement('div'),n=document.createElement('div'),s=document.createElement('small');
+            p.className='art';p.style.background=art(i);p.textContent='♪';t.className='t';n.textContent=x.t;s.textContent=(x.url?'● ':'')+x.a;t.append(n,s);
+            li.className=i===cur?'cur':'';li.append(p,t);li.onclick=()=>{play(i);if(!x.url)$('full').classList.add('open')};$('list').append(li)})}
+          function ui(){const x=tracks[cur],icon=au.paused?'▶':'❚❚';for(const b of['big','mplay','play'])$(b).textContent=icon;
+           if(x){$('mt').textContent=$('ft').textContent=x.t;$('ma').textContent=$('fa').textContent=x.a;$('mart').style.background=$('cover').style.background=art(cur);
+            $('full').style.background=`linear-gradient(hsl(${cur*47%360} 55% 25%),#07131a 75%)`;$('like').className=likes[key(x)]?'on':'';
+            $('sp').href=x.id?'https://open.spotify.com/track/'+x.id:'https://open.spotify.com/search/'+encodeURIComponent(x.t+' '+x.a)}
+           render()}
+          function play(i){if(!tracks[i])return;cur=i;au.pause();$('seek').value=0;$('line').style.width=0;$('now').textContent=$('dur').textContent='0:00';
+           if(tracks[i].url){au.src=tracks[i].url;au.play().catch(()=>{})}else au.removeAttribute('src');ui()}
+          function toggle(){if(cur<0){play(order[0]);if(tracks[cur]&&!tracks[cur].url)$('sp').click();return}
+           if(au.getAttribute('src'))au.paused?au.play():au.pause();else $('sp').click()}
+          function step(d,auto){let p=order.indexOf(cur);for(let n=0;n<order.length;n++){p=p<0?0:p+d;if(auto&&!rep&&p>=order.length)break;p=(p+order.length)%order.length;if(!auto||tracks[order[p]].url)return play(order[p])}ui()}
+          function back(){const o=$('full').classList.contains('open');$('full').classList.remove('open');return o}
+          for(const b of['big','mplay','play'])$(b).onclick=toggle;
+          $('open').onclick=$('mart').onclick=()=>{if(cur>=0)$('full').classList.add('open')};
+          $('close').onclick=back;$('next').onclick=()=>step(1);$('prev').onclick=()=>step(-1);
+          $('shuf').onclick=()=>{shuffle=!shuffle;$('shuf').className=shuffle?'on':'';reorder()};
+          $('rep').onclick=()=>{rep=(rep+1)%3;$('rep').className=rep?'on':'';$('rep').textContent=rep===2?'↻1':'↻'};
+          $('like').onclick=()=>{const x=tracks[cur];if(x){likes[key(x)]=!likes[key(x)];put('likes',likes);ui()}};
+          $('liked').onclick=()=>{only=!only;$('liked').className=only?'on':'';render()};$('q').oninput=render;
+          au.onplay=au.onpause=ui;au.onended=()=>rep===2?au.play():step(1,true);
+          au.ontimeupdate=()=>{if(!au.duration)return;const r=au.currentTime/au.duration;$('seek').value=r*1000;$('line').style.width=r*95+'%';$('now').textContent=fmt(au.currentTime);$('dur').textContent=fmt(au.duration)};
+          $('seek').oninput=()=>{if(au.duration)au.currentTime=$('seek').value/1000*au.duration};
+          function attach(n,f){let x=tracks.find(x=>!x.url&&norm(x.t).length>2&&norm(n).includes(norm(x.t)));if(!x)tracks.push(x={t:n,a:'My file'});x.url=URL.createObjectURL(f)}
+          function load(){const c=db.transaction('f').objectStore('f').openCursor();c.onsuccess=()=>{const r=c.result;if(r){attach(r.key,r.value);r.continue()}else{reorder();render()}}}
+          const rq=indexedDB.open('jp',1);rq.onupgradeneeded=()=>rq.result.createObjectStore('f');rq.onsuccess=()=>{db=rq.result;load()};
+          $('files').onchange=e=>{for(const f of e.target.files){const n=f.name.replace(/\.[^.]+$/,'');if(db)db.transaction('f','readwrite').objectStore('f').put(f,n);attach(n,f)}reorder();render()};
+          function parse(t){const R=[];let r=[],f='',q=false;for(let i=0;i<t.length;i++){const c=t[i];if(q){if(c=='"'){if(t[i+1]=='"'){f+='"';i++}else q=false}else f+=c}else if(c=='"')q=true;else if(c==','){r.push(f);f=''}else if(c=='\n'){r.push(f);R.push(r);r=[];f=''}else if(c!='\r')f+=c}r.push(f);R.push(r);return R}
+          $('csv').onchange=async e=>{const f=e.target.files[0];if(!f)return;const R=parse(await f.text()),h=R[0],col=re=>h.findIndex(c=>re.test(c)),n=col(/track name/i),a=col(/artist name/i),u=col(/track uri/i);
+           if(n<0)return alert('Choose an Exportify CSV file');au.pause();au.removeAttribute('src');tracks=R.slice(1).filter(r=>r[n]).map(r=>({t:r[n],a:r[a]||'',id:((r[u]||'').match(/\w{22}$/)||[])[0]}));put('list',tracks);cur=-1;if(db)load();reorder();ui()};
+          const c=$('snow'),g=c.getContext('2d');let W,H,F=[];
+          function size(){const d=devicePixelRatio||1;W=innerWidth;H=innerHeight;c.width=W*d;c.height=H*d;g.setTransform(d,0,0,d,0,0);
+           F=Array.from({length:Math.min(220,W*H/3500|0)},()=>{const z=Math.random();return{x:Math.random()*W,y:Math.random()*H,z,r:z>.93?5+Math.random()*4:.6+z*2,p:Math.random()*6}})}
+          function snow(t){g.clearRect(0,0,W,H);const col=getComputedStyle(document.documentElement).getPropertyValue('--flake');g.fillStyle=g.strokeStyle=col;g.lineWidth=1;
+           for(const f of F){f.y=(f.y+.25+f.z*1.1)%H;const x=f.x+Math.sin(t/1400+f.p)*18*f.z;g.globalAlpha=.35+f.z*.55;g.beginPath();
+            if(f.r>4){for(let i=0;i<6;i++){const a=i*Math.PI/3+t/3000+f.p,X=Math.cos(a),Y=Math.sin(a);g.moveTo(x,f.y);g.lineTo(x+X*f.r,f.y+Y*f.r);const mx=x+X*f.r*.6,my=f.y+Y*f.r*.6;for(const s of[-.8,.8]){g.moveTo(mx,my);g.lineTo(mx+Math.cos(a+s)*f.r*.35,my+Math.sin(a+s)*f.r*.35)}}g.stroke()}
+            else{g.arc(x,f.y,f.r,0,7);g.fill()}}
+           if(!matchMedia('(prefers-reduced-motion:reduce)').matches)requestAnimationFrame(snow)}
+          addEventListener('resize',size);size();snow(0);
+          reorder();render();
+          </script>
+          EOF
+          echo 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 | base64 -d > k.p12
+          curl -fsSL -o app/src/main/assets/font.ttf 'https://raw.githubusercontent.com/google/fonts/main/ofl/pixelifysans/PixelifySans%5Bwght%5D.ttf' || true
+      - name: Build APK
+        run: gradle assembleDebug
+      - name: Put APK in Releases
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          cp app/build/outputs/apk/debug/app-debug.apk JinglePlayer.apk
+          gh release create "build-$GITHUB_RUN_NUMBER-$GITHUB_RUN_ATTEMPT" JinglePlayer.apk --repo "$GITHUB_REPOSITORY" --target "$GITHUB_SHA" --title "Jingle Player" --notes "Download JinglePlayer.apk below"
